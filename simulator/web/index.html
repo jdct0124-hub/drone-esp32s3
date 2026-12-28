@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulador del dron</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">Dron ESP32-S3 <span id="mode" class="chip">...</span></div>
+  <div id="fcState" class="state">SIN CONEXION</div>
+  <div id="block" class="block"></div>
+  <div class="stats">
+    <span title="bateria">🔋 <b id="batt">--</b></span>
+    <span title="tiempo simulado">⏱ <b id="simt">--</b></span>
+    <span title="velocidad respecto al tiempo real">× <b id="rt">--</b></span>
+    <span title="tiempo de calculo del controlador por lazo">lazo <b id="loop">--</b></span>
+  </div>
+</header>
+
+<main>
+  <section class="view">
+    <div id="scene"></div>
+    <div id="noThree" class="notice hidden">No se pudo cargar three.js (sin internet): la vista 3D esta desactivada, lo demas funciona.</div>
+    <div class="hud">
+      <div><span>altura real / FC</span><b id="alt">0.0</b> m</div>
+      <div><span>modo altura</span><b id="altMode">no</b></div>
+      <div><span>velocidad</span><b id="spd">0.0</b> m/s</div>
+      <div><span>roll real / FC</span><b id="rollCmp">0 / 0</b>°</div>
+      <div><span>pitch real / FC</span><b id="pitchCmp">0 / 0</b>°</div>
+      <div><span>rumbo</span><b id="hdg">0</b>°</div>
+      <div class="motors" id="motors"></div>
+    </div>
+    <div class="camBtns">
+      <button data-cam="chase" class="on">Persecución</button>
+      <button data-cam="fixed">Observador</button>
+      <button data-cam="top">Arriba</button>
+      <button data-cam="free">Libre</button>
+    </div>
+    <div id="crash" class="crash hidden"></div>
+
+    <div id="sticks" class="sticks hidden">
+      <div class="stickBox"><canvas id="stickL" width="180" height="180"></canvas><small>throttle / yaw</small></div>
+      <div class="switches">
+        <button id="armBtn" class="sw">ARMAR</button>
+        <button id="modeBtn" class="sw on">ÁNGULO</button>
+        <button id="altBtn" class="sw">ALTURA</button>
+        <small id="stickHint">Mando local (SITL). Con el ESP32-S3, el mando es el transmisor web.</small>
+      </div>
+      <div class="stickBox"><canvas id="stickR" width="180" height="180"></canvas><small>roll / pitch</small></div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <nav class="tabs">
+      <button data-tab="tune" class="on">Ajuste PID</button>
+      <button data-tab="env">Entorno</button>
+      <button data-tab="con">Consola</button>
+    </nav>
+
+    <div class="tab" id="tab-tune">
+      <table class="gains">
+        <thead><tr><th></th><th>P</th><th>I</th><th>D</th><th>FF</th><th></th></tr></thead>
+        <tbody id="gainRows"></tbody>
+      </table>
+      <div class="row">
+        <label>P de ángulo <input id="angleKp" type="number" step="0.5" min="0" max="20"></label>
+        <button id="angleApply">Aplicar</button>
+        <button id="readGains" class="ghost">Leer del FC</button>
+      </div>
+
+      <h3>Mantener altura</h3>
+      <table class="gains">
+        <thead><tr><th></th><th>P altura</th><th>P vel.</th><th>I vel.</th><th></th></tr></thead>
+        <tbody><tr><td>alt</td>
+          <td><input id="altKp" type="number" step="0.1" min="0"></td>
+          <td><input id="altVkp" type="number" step="0.01" min="0"></td>
+          <td><input id="altVki" type="number" step="0.01" min="0"></td>
+          <td><button id="altApply">✓</button></td></tr></tbody>
+      </table>
+      <p class="help">Si sube y baja solo (rebota), baja "P vel.". Si tarda en frenar o se hunde al soltar, súbelo. "I vel." corrige que se quede más abajo o arriba de lo pedido.</p>
+
+      <h3>Prueba de respuesta</h3>
+      <p class="help">En el aire y quieto, da un golpe y mira cuánto tarda en quedarse quieto.
+        Si oscila, baja P o sube D. Si es lento o se queda torcido, sube P o I.</p>
+      <div class="row">
+        <label>golpe <input id="kickDps" type="range" min="100" max="800" step="50" value="300"> <b id="kickVal">300</b> dps</label>
+      </div>
+      <div class="row">
+        <button data-kick="roll">Golpe roll</button>
+        <button data-kick="pitch">Golpe pitch</button>
+        <button data-kick="yaw">Golpe yaw</button>
+      </div>
+      <table class="metrics"><thead><tr><th>eje</th><th>quieto en</th><th>oscila</th><th>desvío</th></tr></thead>
+        <tbody id="metricRows"></tbody></table>
+
+      <h3>Para config.h</h3>
+      <pre id="snippet" class="snippet"></pre>
+      <button id="copySnippet" class="ghost">Copiar</button>
+    </div>
+
+    <div class="tab hidden" id="tab-env">
+      <label class="slider">viento <input id="windSpd" type="range" min="0" max="12" step="0.5" value="0"> <b id="windSpdV">0</b> m/s</label>
+      <label class="slider">dirección <input id="windDir" type="range" min="0" max="359" step="1" value="0"> <b id="windDirV">0</b>°</label>
+      <label class="slider">turbulencia <input id="turb" type="range" min="0" max="3" step="0.1" value="0"> <b id="turbV">0</b></label>
+      <label class="slider">vibración motores <input id="vib" type="range" min="0" max="3" step="0.1" value="1"> <b id="vibV">1</b>×</label>
+      <div class="row"><button id="gustBtn">Ráfaga</button>
+        <button id="baroBtn">Barómetro: conectado</button></div>
+      <h3>Simulación</h3>
+      <div class="row">
+        <button id="resetBtn">Dron al suelo</button>
+        <button id="resetFcBtn" class="warn">Reiniciar controlador</button>
+      </div>
+      <div class="row"><button id="recBtn">● Grabar CSV</button></div>
+      <p class="help" id="envInfo"></p>
+    </div>
+
+    <div class="tab hidden" id="tab-con">
+      <div id="log" class="log"></div>
+      <form id="conForm" class="row">
+        <input id="conInput" placeholder="status | pid | motor 1 8 | imu" autocomplete="off">
+        <button>Enviar</button>
+      </form>
+    </div>
+  </aside>
+</main>
+
+<section class="charts">
+  <figure><figcaption>roll: <i class="c-sp">consigna</i> <i class="c-gy">gyro FC</i> <i class="c-real">real</i> (°/s)</figcaption><canvas id="chRoll"></canvas></figure>
+  <figure><figcaption>pitch: <i class="c-sp">consigna</i> <i class="c-gy">gyro FC</i> <i class="c-real">real</i> (°/s)</figcaption><canvas id="chPitch"></canvas></figure>
+  <figure><figcaption>yaw: <i class="c-sp">consigna</i> <i class="c-gy">gyro FC</i> <i class="c-real">real</i> (°/s)</figcaption><canvas id="chYaw"></canvas></figure>
+  <figure><figcaption>actitud: <i class="c-real">real</i> vs <i class="c-gy">estimada</i> (roll ─, pitch ┄) (°)</figcaption><canvas id="chAtt"></canvas></figure>
+  <figure><figcaption>altura: <i class="c-real">real</i> <i class="c-gy">estimada</i> <i class="c-sp">objetivo</i> (m)</figcaption><canvas id="chAlt"></canvas></figure>
+  <figure><figcaption>motores <i class="c-m1">M1</i> <i class="c-m2">M2</i> <i class="c-m3">M3</i> <i class="c-m4">M4</i></figcaption><canvas id="chMot"></canvas></figure>
+</section>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
